@@ -1,0 +1,10 @@
+o/
+.cosmocc/
+*.o
+*.com.dbg
+mp3tomidi
+mp3tomidi.exe
+*.mid
+*.wav
+*.mp3
+.DS_Store
