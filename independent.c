@@ -785,11 +785,20 @@ static void pitch_frame_worker(int start, int end, void *arg) {
                     double cap = a1_ref * (0.78 / pow((double)h, 0.95));
                     double est = ((double)ah < cap) ? (double)ah : cap;
                     sub = (float)(0.58 * est);
+                    /* ...unless the partial is part of a smooth bright spectrum (bowed bass: h2-h4 rise with
+                     * their neighbours): cancel up to the neighbour envelope, keeping any excess above it */
+                    double nb = 0.5 * ((double)best_a[h - 2] + (double)best_a[h]);
+                    double sm = 0.94 * (((double)ah < nb) ? (double)ah : nb);
+                    if (sm > sub) sub = (float)sm;
                 } else if (best_midi <= 49 && h == 2) {
-                    /* Bass & low-mid octave (<= C#3): 1/h-bounded cancellation preserves octave bass */
+                    /* Bass & low-mid octave (<= C#3): 1/h-bounded cancellation preserves octave bass,
+                     * raised to the neighbour envelope (h1, h3) when the bass itself is bright */
                     double cap = a1_ref * (0.85 / pow((double)h, 0.95));
                     double est = ((double)ah < cap) ? (double)ah : cap;
                     sub = (float)(0.68 * est);
+                    double nb = 0.5 * ((double)best_a[0] + (double)best_a[2]);
+                    double sm = 0.94 * (((double)ah < nb) ? (double)ah : nb);
+                    if (sm > sub) sub = (float)sm;
                 } else {
                     /* Strong overtone suppression for higher harmonics & mid/high voices;
                      * for h >= 5 bound by the voice's own smooth lower-harmonic envelope so a dark
@@ -845,6 +854,24 @@ static int cmp_midi_note(const void *pa, const void *pb) {
     if (a->onset < b->onset) return -1;
     if (a->onset > b->onset) return 1;
     return a->pitch - b->pitch;
+}
+
+/* Peak-to-peak modulation of a dB envelope over frames [a, b) after removing its 9-frame (180 ms)
+ * moving average: the depth of vibrato / bow tremor a sustained note already shows. Returns -1 when
+ * fewer than 10 frames are available (short notes keep the fixed split thresholds). */
+static double env_ripple_db(const double *x, int a, int b) {
+    if (b - a < 10) return -1.0;
+    double lo = 1e30, hi = -1e30;
+    for (int t = a; t < b; ++t) {
+        int ma = t - 4 < a ? a : t - 4;
+        int mb = t + 4 >= b ? b - 1 : t + 4;
+        double s = 0.0;
+        for (int u = ma; u <= mb; ++u) s += x[u];
+        double r = x[t] - s / (double)(mb - ma + 1);
+        if (r < lo) lo = r;
+        if (r > hi) hi = r;
+    }
+    return hi - lo;
 }
 
 static int decode_pitched_notes(const struct pitch_ctx *pc, double retune_ratio,
@@ -936,10 +963,10 @@ static int decode_pitched_notes(const struct pitch_ctx *pc, double retune_ratio,
             state[t] = state[t + 1] ? bt1[t + 1] : bt0[t + 1];
         }
 
-        /* Mid-register chord sustain bridging (45..64): heal brief 1..8 frame (20..160 ms)
-         * masking dropouts caused by drum fills or bass octave jumps when raw HPSS harmonic
-         * envelope env_db never actually dropped into a rest */
-        if (midi_p >= 45 && midi_p <= 64) {
+        /* Sustain bridging (>= A-2): heal brief 1..12 frame (20..240 ms) dropouts caused by drum
+         * masking, bass octave jumps or vibrato flicker in the per-frame gates, when the raw HPSS
+         * harmonic envelope env_db never actually dropped into a rest */
+        if (midi_p >= 45) {
             int gt = 0;
             while (gt < T) {
                 if (state[gt]) { ++gt; continue; }
@@ -1098,6 +1125,20 @@ static int decode_pitched_notes(const struct pitch_ctx *pc, double retune_ratio,
                     }
                 }
 
+                /* Sustain-ripple guard (above C-3): when the note has already sounded >= 200 ms, a
+                 * re-articulation must rise further than the note's own envelope modulation did before it
+                 * (bowed strings, voices & ensembles ripple 6-11 dB at 4-7 Hz on one held note). Bass keeps
+                 * the fixed thresholds: its 512 ms window smears ripple and repeated bass notes are common. */
+                if ((is_f1_gap || is_reartic) && midi_p > 48) {
+                    int ha = (last_sp + 2 > k - 22) ? last_sp + 2 : k - 22;
+                    double rip_f1 = env_ripple_db(f1_db, ha, k - 2);
+                    double rip_fe = env_ripple_db(fe_db, ha, k - 2);
+                    double rip_env = env_ripple_db(env_db, ha, k - 2);
+                    if (is_f1_gap && rip_f1 >= 0.0 && jump_f1 < rip_f1 + 3.0) is_f1_gap = 0;
+                    if (is_reartic && rip_fe >= 0.0 &&
+                        jump_fe < rip_fe + 3.0 && jump_env < rip_env + 2.5) is_reartic = 0;
+                }
+
                 if (is_f1_gap || is_reartic) {
                     int sp_k = k;
                     splits[n_sp] = sp_k;
@@ -1143,12 +1184,25 @@ static int decode_pitched_notes(const struct pitch_ctx *pc, double retune_ratio,
                     double min_slope = (midi_p <= 48) ? 0.8 : 1.0;
                     int max_lead_trim = (midi_p <= 48) ? ((si == 0) ? 9 : 3)
                                                        : ((si == 0) ? 7 : 2);
+                    int fa0 = fa;
                     while (trimmed < max_lead_trim && fa + 3 < fb && fa < pk_early_k &&
                            f1_db[fa] < pk_early - lead_cut &&
                            (f1_db[fa + 1] > f1_db[fa] + min_slope ||
                             f1_db[fa] < pk_early - (lead_cut + 4.0))) {
                         fa++;
                         trimmed++;
+                    }
+                    /* The level cut is exact for an instant attack only; a slow (bowed / swelled) attack
+                     * reaches it late. So the onset is never placed later than where the short-window
+                     * fundamental starts rising (rs) plus 2 frames (128 ms window) / 1 frame (64 ms):
+                     * the window's leading edge meets an attack half a window (3 / 1.6 frames) before
+                     * it, and the 1 dB/frame rise test fires about a frame after that edge. */
+                    int rs = fa0;
+                    while (rs < fa && f1_db[rs + 1] <= f1_db[rs] + min_slope) rs++;
+                    int on_k = rs + ((pc->p_freq[pi] < 260.0) ? 2 : 1);
+                    if (on_k < fa) {
+                        fa = on_k;
+                        trimmed = fa - fa0;
                     }
 
                     /* Trim trailing gap/release bleed for bass (<= C-3) */
@@ -2307,8 +2361,18 @@ cleanup:
  * ========================================================================= */
 
 static int choose_role_program(int role, double med_pitch, double med_dur,
-                               double med_sus, double med_br, double med_eo,
+                               double med_sus, double med_br, double med_eo, int drumless,
                                const char **name_out) {
+    /* Drumless piece with sustained notes: a bowed-string ensemble is the likeliest source.
+     * ponytail: one acoustic family; choir/organ/winds need their own timbre cues if they matter */
+    if (drumless && med_sus >= 0.7 && med_dur >= 0.3) {
+        if (role == 0) {
+            if (med_pitch < 40.0) { *name_out = "contrabass"; return 43; }
+            *name_out = "cello"; return 42;
+        }
+        if (role == 1) { *name_out = "strings"; return 48; }
+        *name_out = "violin"; return 40;
+    }
     if (role == 0) {
         /* Bass role */
         if (med_sus >= 0.45 || med_dur >= 0.35) {
@@ -2366,7 +2430,13 @@ static void limit_role_polyphony(struct cand_note *arr, size_t n, int max_poly) 
                 double sc = cn->strength * sqrt(cn->amp_lin + 1e-9);
                 if (sc < worst_sc) { worst_sc = sc; worst = k; }
             }
-            arr[active[worst]].keep = 0;
+            /* A weakest note that was already sounding is ended where the new note enters (it keeps its
+             * earlier part); one that starts here, or would keep < 60 ms, is dropped */
+            struct cand_note *wn = &arr[active[worst]];
+            if (active[worst] != i && wn->onset <= arr[i].onset - 0.06)
+                wn->offset = arr[i].onset;
+            else
+                wn->keep = 0;
             active[worst] = active[--n_act];
         }
     }
@@ -2734,6 +2804,21 @@ int independent_transcribe(const float *audio_native, size_t n_native, unsigned 
     if (!transcribe_drums_dsp(audio_native, n_native, native_rate, &drum_notes, &n_drums, stats))
         goto cleanup;
 
+    /* No kick and no snare, and fewer than one cymbal hit per 4 s: bow noise, breath or reverb
+     * transients on drumless (orchestral / solo) material, not a drum part */
+    {
+        size_t n_kit = 0;
+        for (size_t i = 0; i < n_drums; ++i)
+            if (drum_notes[i].pitch == 36 || drum_notes[i].pitch == 38) n_kit++;
+        double secs = native_rate ? (double)n_native / (double)native_rate : 0.0;
+        if (n_drums > 0 && n_kit == 0 && (double)n_drums < 0.25 * secs) {
+            free(drum_notes);
+            drum_notes = NULL;
+            n_drums = 0;
+            if (stats) stats->hat_hits = stats->crash_hits = 0;
+        }
+    }
+
     if (!extract_pitched_internal(audio_retuned_16k, n_retuned_16k, retune_ratio,
                                   drum_notes, n_drums,
                                   &cands, &n_cands, &harm_ratio, NULL, NULL, NULL))
@@ -2826,7 +2911,7 @@ int independent_transcribe(const float *audio_native, size_t n_native, unsigned 
         double p90_a = ind_percentile(amps, k, 0.90) + 1e-9;
 
         const char *rname = "synth";
-        int prog = choose_role_program(r, med_p, med_d, med_s, med_b, med_e, &rname);
+        int prog = choose_role_program(r, med_p, med_d, med_s, med_b, med_e, n_drums == 0, &rname);
 
         size_t mw = 0;
         for (size_t i = 0; i < w; ++i) {
