@@ -9,10 +9,11 @@ COSMOCC_DEP := $(if $(findstring $(COSMOCC_DIR),$(COSMOCC)),$(COSMOCC_DIR),)
 
 PREFIX ?= /usr/local
 # Always build at -O2 (not -O3) to preserve bit-exact floating-point output across platforms.
-CFLAGS ?= -O2 -std=c11 -Wall -Wextra -pthread
+CFLAGS ?= -O2 -std=c11 -Wall -Wextra -fopenmp -pthread
 
 SRCS = \
 	main.c \
+	fft.c \
 	resample.c \
 	nn.c \
 	retune.c \
@@ -24,6 +25,7 @@ SRCS = \
 HDRS = \
 	enhance.h \
 	features.h \
+	fft.h \
 	independent.h \
 	midi.h \
 	nn.h \

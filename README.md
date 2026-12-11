@@ -54,7 +54,7 @@ The CLI writes a Type-1 Standard MIDI File to `output.mid` and prints a single J
 | `--inspect INPUT.{mp3\|wav}` | Report source sample rate, channels, decoded frame count, and mono RMS (JSON). |
 | `--help` | Show CLI usage help. |
 
-Environment variable: `MP3TOMIDI_THREADS=<N>` overrides automatic CPU thread-pool sizing.
+Environment variables: `OMP_NUM_THREADS=<N>` (or `MP3TOMIDI_THREADS=<N>`) overrides OpenMP thread count.
 
 ### Play a transcription
 
@@ -109,7 +109,8 @@ Source and binary redistribution notices are in [vendor/opl.h](vendor/opl.h).
 | `resample.c`, `.h` | Kaiser-windowed sinc resampler |
 | `enhance.c`, `.h` | Audio-driven `CC7`/`CC11`/`CC74` and velocity calibration |
 | `midi.c`, `.h` | Standard Type-1 MIDI reader & writer |
-| `nn.c`, `.h` | Cross-platform pthread worker pool (`nn_parallel_for`) and SIMD math helpers |
+| `fft.c`, `.h` | Single-precision radix-4 Stockham real FFT with FMA multiversioning |
+| `nn.c`, `.h` | Cross-platform SIMD and OpenMP math helpers |
 | `features.h` | Shared pitched/drum feature structures |
 | `vendor/dr_mp3.h` | Single-header MP3 decoder (David Reid / `mackron`, Public Domain / MIT-0) |
 | `build/download-cosmocc.sh` | SHA-256 verified `cosmocc` toolchain downloader (from `mozilla-ai/llamafile`) |
