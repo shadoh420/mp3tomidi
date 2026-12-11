@@ -72,18 +72,25 @@ make play COSMO_SRC=../cosmopolitan
 On Windows, the build produces `o/play.exe`. Run `.\o\play.exe output.mid`.
 The player recognizes Standard MIDI Files by their header, supports formats 0
 and 1, and follows tempo changes or SMPTE timing. It synthesizes program
-changes and channel 10 drums with an embedded 18-voice OPL3 FM bank. Playback
-needs no external SoundFont or MIDI device. Speaker output uses upstream
-CosmoAudio, which bundles its Windows audio backend. On Unix, CosmoAudio may
-use the host C compiler on first playback to build its audio backend.
+changes, velocity, pitch bend with its RPN 0 range, CC1/CC7/CC10/CC11/CC64/CC74,
+CC120/121 and All Notes Off (CC123-127), and channel 10
+drums with a built-in 64-voice ISC-licensed synthesizer (`dsp/midi/midisynth.c`) directly
+at the target sample rate—no external SoundFont, MIDI device, or third-party
+synth library needed. Speaker output uses upstream CosmoAudio, which bundles its
+Windows audio backend. On Unix, CosmoAudio may use the host C compiler on first
+playback to build its audio backend.
 
 `make check-play COSMO_SRC=../cosmopolitan` runs the player against a
 headless PCM sink and checks MIDI timing, percussion and mixed-format playback
 with Python 3. The player source is adapted from Cosmopolitan revision
-`b6877fe3244aa7693ca2357a3e384266581461a0`. The embedded synthesizer is
-Mattias Gustavsson's `opl.h`, revision `bd058c1f228c2ccf9eb015f2bbf796e5c124a581`,
-with local fixes for concert pitch, stored pitch bend and live channel volume.
-Source and binary redistribution notices are in [vendor/opl.h](vendor/opl.h).
+`b6877fe3244aa7693ca2357a3e384266581461a0`.
+
+`dsp/` follows Cosmopolitan's layout, so it can be copied into a Cosmopolitan
+checkout as is. Three upstream files then need small additions: `include
+dsp/midi/BUILD.mk` in the top-level `Makefile` (before `dsp/BUILD.mk`),
+`DSP_MIDI` and `LIBC_MEM` (the player now calls `free`) in
+`DSP_PROG_DIRECTDEPS` in `dsp/prog/BUILD.mk`, and `o/$(MODE)/dsp/midi` in
+`dsp/BUILD.mk`.
 
 ---
 
@@ -109,6 +116,10 @@ Source and binary redistribution notices are in [vendor/opl.h](vendor/opl.h).
 | `resample.c`, `.h` | Kaiser-windowed sinc resampler |
 | `enhance.c`, `.h` | Audio-driven `CC7`/`CC11`/`CC74` and velocity calibration |
 | `midi.c`, `.h` | Standard Type-1 MIDI reader & writer |
+| `dsp/prog/play.c` | Cosmopolitan's audio player with Standard MIDI File playback |
+| `dsp/midi/midisynth.c`, `.h` | Zero-dependency 64-voice ISC General MIDI synthesizer for `play` |
+| `dsp/midi/smf.c`, `.h` | Standard MIDI File reader for `play` |
+| `dsp/midi/BUILD.mk` | Build rules for `dsp/midi` inside a Cosmopolitan checkout |
 | `fft.c`, `.h` | Single-precision radix-4 Stockham real FFT with FMA multiversioning |
 | `nn.c`, `.h` | Cross-platform SIMD and OpenMP math helpers |
 | `features.h` | Shared pitched/drum feature structures |
@@ -119,4 +130,4 @@ Source and binary redistribution notices are in [vendor/opl.h](vendor/opl.h).
 
 ## License
 
-ISC License — Copyright 2026 `shadoh420` (see [`LICENSE`](LICENSE)). Third-party `vendor/dr_mp3.h` is Public Domain / MIT-0.
+ISC License — Copyright 2026 Charles Devan (see [`LICENSE`](LICENSE)). Third-party `vendor/dr_mp3.h` is Public Domain / MIT-0.

@@ -8,8 +8,9 @@ COSMOCC ?= $(COSMOCC_DIR)/bin/cosmocc
 COSMOCC_DEP := $(if $(findstring $(COSMOCC_DIR),$(COSMOCC)),$(COSMOCC_DIR),)
 
 PREFIX ?= /usr/local
-# Always build at -O2 (not -O3) to preserve bit-exact floating-point output across platforms.
-CFLAGS ?= -O2 -std=c11 -Wall -Wextra -fopenmp -pthread
+# Always build at -O2 (not -O3) and without FP contraction (no compiler-made fused
+# multiply-adds) to preserve bit-exact floating-point output across platforms.
+CFLAGS ?= -O2 -std=c11 -ffp-contract=off -Wall -Wextra -fopenmp -pthread
 
 SRCS = \
 	main.c \
@@ -50,6 +51,11 @@ PLAY_DEFS = -DMA_NO_ENGINE -DMA_NO_NODE_GRAPH -DMA_NO_RESOURCE_MANAGER -DMA_NO_E
 # upstream Cosmopolitan issue #1522 on large TUs under heavy parallel load;
 # override PLAY_DECODER_OPT (e.g. "-O2 -mclang") if needed.
 PLAY_DECODER_OPT ?= -O2
+# The player needs no OpenMP. It builds with Cosmopolitan's own language
+# flags, and its sources use Cosmopolitan's root-relative includes: libc/
+# comes from the SDK, dsp/midi/ from here, and miniaudio from the source
+# checkout, searched last so it never shadows the SDK's headers.
+PLAY_CFLAGS = -O2 -std=gnu23 -D_COSMO_SOURCE -Wall -Wextra -iquote . -idirafter$(COSMO_SRC)
 PYTHON ?= $(if $(filter Windows_NT,$(OS)),python,python3)
 .PHONY: play
 play: o/play$(if $(filter Windows_NT,$(OS)),.exe)
@@ -62,19 +68,25 @@ o/play-vorbis.o: $(COSMO_SRC)/third_party/stb/stb_vorbis.c | $(COSMOCC_DEP)
 	@mkdir -p o
 	$(COSMOCC) -O2 -c $< -o $@
 
-o/play.o: dsp/prog/play.c midi.h vendor/opl.h $(COSMO_SRC)/third_party/miniaudio/miniaudio.h Makefile | $(COSMOCC_DEP)
-	@mkdir -p o
-	$(COSMOCC) -O2 $(PLAY_DEFS) -DMA_NO_DEVICE_IO -DMA_NO_RUNTIME_LINKING -iquote $(COSMO_SRC) -c $< -o $@
+PLAY_MIDI = o/dsp/midi/midisynth.o o/dsp/midi/smf.o
 
-o/play o/play.exe: o/play.o o/midi.o $(PLAY_DECODERS)
-	$(COSMOCC) $(CFLAGS) -o $@ $^
+o/dsp/midi/%.o: dsp/midi/%.c dsp/midi/%.h Makefile | $(COSMOCC_DEP)
+	@mkdir -p $(dir $@)
+	$(COSMOCC) $(PLAY_CFLAGS) -c $< -o $@
+
+o/play.o: dsp/prog/play.c dsp/midi/midisynth.h dsp/midi/smf.h $(COSMO_SRC)/third_party/miniaudio/miniaudio.h Makefile | $(COSMOCC_DEP)
+	@mkdir -p o
+	$(COSMOCC) $(PLAY_CFLAGS) $(PLAY_DEFS) -DMA_NO_DEVICE_IO -DMA_NO_RUNTIME_LINKING -c $< -o $@
+
+o/play o/play.exe: o/play.o $(PLAY_MIDI) $(PLAY_DECODERS)
+	$(COSMOCC) $(PLAY_CFLAGS) -o $@ $^
 
 .PHONY: check-play
 check-play: o/check-play$(if $(filter Windows_NT,$(OS)),.exe)
 	$(PYTHON) tests/check_play.py $<
 
-o/check-play o/check-play.exe: tests/play_sink.c o/play.o o/midi.o $(PLAY_DECODERS)
-	$(COSMOCC) $(CFLAGS) -o $@ $^
+o/check-play o/check-play.exe: tests/play_sink.c o/play.o $(PLAY_MIDI) $(PLAY_DECODERS)
+	$(COSMOCC) $(PLAY_CFLAGS) -o $@ $^
 
 $(COSMOCC_DIR):
 	sh build/download-cosmocc.sh $(COSMOCC_DIR) $(COSMOCC_VERSION) $(COSMOCC_SHA256SUM)

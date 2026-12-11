@@ -50,9 +50,12 @@ struct rfft {
  *
  * Plans are immutable and may be shared between threads.
  *
- * @return plan that should be passed to rfft_destroy(), or NULL on oom
+ * @return plan that should be passed to rfft_destroy(), or NULL on oom or
+ *     if n isn't a power of two >= 8
  */
 struct rfft *rfft_create(int n) {
+  if (n < 8 || (n & (n - 1)))
+    return NULL;
   int m = n / 2;
   struct rfft *p =
       (struct rfft *)malloc(sizeof(*p) + (size_t)m * 4 * sizeof(float));
@@ -217,10 +220,10 @@ __target_clones("fma") void rfft_power(const struct rfft *p,
   for (int k = 1; k < end; ++k) {
     float er = 0.5f * (ar[k] + ar[m - k]);
     float ei = 0.5f * (ai[k] - ai[m - k]);
-    float or = 0.5f * (ai[k] + ai[m - k]);
-    float oi = 0.5f * (ar[m - k] - ar[k]);
-    float re = er + (or * wr[k] - oi * wi[k]);
-    float im = ei + (or * wi[k] + oi * wr[k]);
+    float odr = 0.5f * (ai[k] + ai[m - k]);
+    float odi = 0.5f * (ar[m - k] - ar[k]);
+    float re = er + (odr * wr[k] - odi * wi[k]);
+    float im = ei + (odr * wi[k] + odi * wr[k]);
     power[k] = re * re + im * im;
   }
 }

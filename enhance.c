@@ -1,7 +1,7 @@
 /*-*- mode:c;indent-tabs-mode:nil;c-basic-offset:2;tab-width:8;coding:utf-8 -*-│
 │ vi: set et ft=c ts=2 sts=2 sw=2 fenc=utf-8                               :vi │
 ╞══════════════════════════════════════════════════════════════════════════════╡
-│ Copyright 2026 shadoh420                                                     │
+│ Copyright 2026 Charles Devan                                                 │
 │                                                                              │
 │ Permission to use, copy, modify, and/or distribute this software for         │
 │ any purpose with or without fee is hereby granted, provided that the         │
@@ -160,13 +160,26 @@ struct p16_ctx {
     double *rms_db;
 };
 
-static void analyze_16k(const struct p16_ctx *c) {
+/* Returns 0 when a thread's scratch can't be allocated. */
+static int analyze_16k(const struct p16_ctx *c) {
     const double norm_lo = 4.0 / ((double)EN_NFFT_LO * (double)EN_NFFT_LO * 0.25);
     const double norm_hi = 4.0 / ((double)EN_NFFT_HI * (double)EN_NFFT_HI * 0.25);
+    int oom = 0;
 
-#pragma omp parallel for schedule(static)
+    /* The 48 KiB FFT scratch per thread lives on the heap: with the rest of
+     * the frame it would nearly fill a worker thread's stack, 80 KiB by
+     * default under Cosmopolitan. */
+#pragma omp parallel
+    {
+    float *scratch = (float *)malloc(EN_NFFT_LO * 3 * sizeof(float));
+    if (!scratch) {
+#pragma omp atomic write
+        oom = 1;
+    }
+#pragma omp for schedule(static)
     for (int t = 0; t < c->T; ++t) {
-        float buf[EN_NFFT_LO], work[EN_NFFT_LO * 2];
+        if (!scratch) continue;
+        float *buf = scratch, *work = scratch + EN_NFFT_LO;
         float pw_lo[EN_NFFT_LO / 2 + 1], pw_hi[EN_NFFT_HI / 2 + 1];
         long center = (long)t * EN_HOP_16K;
 
@@ -202,6 +215,9 @@ static void analyze_16k(const struct p16_ctx *c) {
             row_dba[p] = (float)(db + b->a_db);
         }
     }
+    free(scratch);
+    }
+    return !oom;
 }
 
 struct pnat_ctx {
@@ -347,17 +363,23 @@ static int build_acoustic_grid(const float *audio_native, size_t n_native, unsig
     }
     struct p16_ctx c16 = { audio_16k, n_16k, T, win_lo, win_hi, fft_lo, fft_hi,
                            bins, g->e_raw_db, g->e_dba, rms_db };
-    analyze_16k(&c16);
+    int analyzed = analyze_16k(&c16);
 
     struct pnat_ctx cnat = {
         audio_native, n_native, native_rate, T, win_nat, fft_nat, a_lin_nat, freqs_nat,
         dba_raw, blo_raw, bmd_raw, bhi_raw, cent_raw,
         g->kick_db, g->snare_db, g->hat_db, hat_lp
     };
-    analyze_native(&cnat);
+    if (analyzed) analyze_native(&cnat);
     rfft_destroy(fft_lo);
     rfft_destroy(fft_hi);
     rfft_destroy(fft_nat);
+    if (!analyzed) {
+        free(rms_db); free(dba_raw); free(blo_raw); free(bmd_raw);
+        free(bhi_raw); free(cent_raw); free(hat_lp); free(macro_raw);
+        acoustic_grid_free(g);
+        return 0;
+    }
 
     for (int t = 0; t < T; ++t) {
         macro_raw[t] = 0.60 * dba_raw[t] + 0.40 * rms_db[t];

@@ -1,7 +1,7 @@
 /*-*- mode:c;indent-tabs-mode:nil;c-basic-offset:2;tab-width:8;coding:utf-8 -*-│
 │ vi: set et ft=c ts=2 sts=2 sw=2 fenc=utf-8                               :vi │
 ╞══════════════════════════════════════════════════════════════════════════════╡
-│ Copyright 2026 shadoh420                                                     │
+│ Copyright 2026 Charles Devan                                                 │
 │                                                                              │
 │ Permission to use, copy, modify, and/or distribute this software for         │
 │ any purpose with or without fee is hereby granted, provided that the         │
@@ -21,13 +21,10 @@
 #include "resample.h"
 #include <limits.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-
-#ifndef __target_clones
-#define __target_clones(x)
-#endif
 
 enum {
     SINC_WINGS = 92,
@@ -54,10 +51,9 @@ static double bessel_i0(double x) {
     return sum;
 }
 
-static int ensure_sinc_table(void) {
-    if (g_sinc_table) return 1;
+static void build_sinc_table(void) {
     float *tbl = (float *)malloc((size_t)SINC_TABLE_LEN * sizeof(float));
-    if (!tbl) return 0;
+    if (!tbl) return;
     double inv_i0 = 1.0 / bessel_i0(KAISER_BETA);
     for (int i = 0; i <= SINC_WINGS * SINC_OVER; ++i) {
         double u = (double)i / (double)SINC_OVER;
@@ -69,7 +65,13 @@ static int ensure_sinc_table(void) {
     }
     tbl[SINC_WINGS * SINC_OVER + 1] = 0.0f;
     g_sinc_table = tbl;
-    return 1;
+}
+
+/* Builds the shared table exactly once, even when called from several threads. */
+static int ensure_sinc_table(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, build_sinc_table);
+    return g_sinc_table != NULL;
 }
 
 /* Precomputed filters for rational conversion, e.g. 44100 -> 16000 Hz is
@@ -128,13 +130,20 @@ static int polyphase_init(struct polyphase *p, double src_rate, double dst_rate,
     return 1;
 }
 
-__target_clones("fma") static float dot_f32(const float *x, const float *y,
-                                            int n) {
-    float acc = 0.0f;
-#pragma omp simd reduction(+ : acc)
-    for (int i = 0; i < n; ++i)
-        acc += x[i] * y[i];
-    return acc;
+/* Eight fixed lanes summed in a fixed order, so the result doesn't depend on
+ * the vector width. Deliberately not multiversioned: an FMA clone may fuse the
+ * multiply-add (one rounding instead of two) depending on the compiler's
+ * contraction default, and x86 output would then differ between CPUs. */
+static float dot_f32(const float *x, const float *y, int n) {
+    float acc[8] = {0};
+    int i = 0;
+    for (; i + 8 <= n; i += 8)
+        for (int l = 0; l < 8; ++l)
+            acc[l] += x[i + l] * y[i + l];
+    for (int l = 0; i < n; ++i, ++l)
+        acc[l] += x[i] * y[i];
+    return ((acc[0] + acc[4]) + (acc[1] + acc[5])) +
+           ((acc[2] + acc[6]) + (acc[3] + acc[7]));
 }
 
 int resample_mono(const float *in, size_t in_len, double src_rate, double dst_rate,

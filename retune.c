@@ -1,7 +1,7 @@
 /*-*- mode:c;indent-tabs-mode:nil;c-basic-offset:2;tab-width:8;coding:utf-8 -*-│
 │ vi: set et ft=c ts=2 sts=2 sw=2 fenc=utf-8                               :vi │
 ╞══════════════════════════════════════════════════════════════════════════════╡
-│ Copyright 2026 shadoh420                                                     │
+│ Copyright 2026 Charles Devan                                                 │
 │                                                                              │
 │ Permission to use, copy, modify, and/or distribute this software for         │
 │ any purpose with or without fee is hereby granted, provided that the         │
@@ -72,9 +72,20 @@ void retune_estimate(const float *y, size_t n, struct retune_info *out) {
     for (int h = 0; h < RT_HARM; ++h) harm_w[h] = pow(0.85, (double)h);
 
     double zr = 0.0, zi = 0.0, wsum = 0.0;
-#pragma omp parallel for schedule(static)
+    int oom = 0;
+    /* Scratch (~112 KiB per thread) lives on the heap: it would overflow a
+     * worker thread's stack, which is 80 KiB by default under Cosmopolitan. */
+#pragma omp parallel
+    {
+        float *buf = (float *)malloc((RT_NFFT * 3 + nb + (size_t)n_cents) * sizeof(float));
+        if (!buf) {
+#pragma omp atomic write
+            oom = 1;
+        }
+#pragma omp for schedule(static)
     for (int f = 0; f < nfr; ++f) {
-        float buf[RT_NFFT], work[RT_NFFT * 2], mag[RT_NFFT / 2 + 1], sal[n_cents];
+        if (!buf) continue;
+        float *work = buf + RT_NFFT, *mag = work + RT_NFFT * 2, *sal = mag + nb;
         double *acc = sums + (size_t)f * 3;
         fft_window(y, n, (long)f * RT_HOP, win, RT_NFFT, buf);
         rfft_power(fft, buf, work, mag, nb);
@@ -111,6 +122,9 @@ void retune_estimate(const float *y, size_t n, struct retune_info *out) {
             }
         }
     }
+        free(buf);
+    }
+    if (oom) goto cleanup;
 
     /* sum in frame order so result does not depend on number of threads */
     for (int f = 0; f < nfr; ++f) {
