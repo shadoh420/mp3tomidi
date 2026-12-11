@@ -1,7 +1,7 @@
 /*-*- mode:c;indent-tabs-mode:nil;c-basic-offset:2;tab-width:8;coding:utf-8 -*-│
 │ vi: set et ft=c ts=2 sts=2 sw=2 fenc=utf-8                               :vi │
 ╞══════════════════════════════════════════════════════════════════════════════╡
-│ Copyright 2026 shadoh420                                                     │
+│ Copyright 2026 Charles Devan                                                 │
 │                                                                              │
 │ Permission to use, copy, modify, and/or distribute this software for         │
 │ any purpose with or without fee is hereby granted, provided that the         │
@@ -67,16 +67,5 @@ struct midi_loaded_track {
  * Returns 1 on success, 0 on error. Free with midi_loaded_tracks_free. */
 int midi_read_file(const char *path, struct midi_loaded_track **tracks_out, size_t *n_tracks_out);
 void midi_loaded_tracks_free(struct midi_loaded_track *tracks, size_t n_tracks);
-
-/* Playback keeps interleaved channel messages, controller changes, and track
- * endings on the same timeline. The caller frees the returned array. */
-struct midi_message {
-    uint64_t tick;
-    size_t order;
-    double seconds;
-    unsigned status, value; /* channel data packed as low byte, high byte;
-                               0x51 = tempo, 0x2f = track end */
-};
-int midi_read_messages(const char *path, struct midi_message **out, size_t *count);
 
 #endif

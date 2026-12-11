@@ -1,7 +1,7 @@
 /*-*- mode:c;indent-tabs-mode:nil;c-basic-offset:2;tab-width:8;coding:utf-8 -*-│
 │ vi: set et ft=c ts=2 sts=2 sw=2 fenc=utf-8                               :vi │
 ╞══════════════════════════════════════════════════════════════════════════════╡
-│ Copyright 2026 shadoh420                                                     │
+│ Copyright 2026 Charles Devan                                                 │
 │                                                                              │
 │ Permission to use, copy, modify, and/or distribute this software for         │
 │ any purpose with or without fee is hereby granted, provided that the         │
@@ -255,125 +255,6 @@ struct tempo_pt {
     double sec_at_tick;
     size_t seq;
 };
-
-static int cmp_message(const void *left, const void *right) {
-    const struct midi_message *a = left, *b = right;
-    if (a->tick != b->tick) return a->tick < b->tick ? -1 : 1;
-    return (a->order > b->order) - (a->order < b->order);
-}
-
-static int read_messages(const uint8_t *d, size_t len, struct midi_message **list,
-                         size_t *count, size_t *capacity) {
-    uint64_t tick = 0;
-    unsigned running = 0;
-    for (size_t pos = 0; pos < len;) {
-        uint64_t delta, size;
-        if (!rd_vlq(d, len, &pos, &delta) || pos == len) return 0;
-        tick += delta;
-        unsigned status = d[pos], value = 0;
-        if (status & 0x80) {
-            ++pos;
-            running = status < 0xf0 ? status : 0;
-        } else if (!(status = running)) {
-            return 0;
-        }
-        if (status == 0xff || status == 0xf0 || status == 0xf7) {
-            int meta = -1;
-            if (status == 0xff) {
-                if (pos == len) return 0;
-                meta = d[pos++];
-            }
-            if (!rd_vlq(d, len, &pos, &size) || size > len - pos) return 0;
-            if (meta == 0x51) {
-                if (size != 3) return 0;
-                value = (unsigned)d[pos] << 16 | d[pos + 1] << 8 | d[pos + 2];
-                if (!value) return 0;
-            } else if (meta == 0x2f) {
-                if (size) return 0;
-            } else {
-                pos += size;
-                continue;
-            }
-            pos += size;
-            status = meta;
-        } else {
-            if (status >= 0xf0 || pos == len || d[pos] >= 128) return 0;
-            value = d[pos++];
-            if ((status & 0xe0) != 0xc0) {
-                if (pos == len || d[pos] >= 128) return 0;
-                value |= d[pos++] << 8;
-            }
-        }
-        if (*count == *capacity) {
-            if (*capacity > SIZE_MAX / sizeof(**list) / 2) return 0;
-            size_t next = *capacity ? *capacity * 2 : 64;
-            void *p = realloc(*list, next * sizeof(**list));
-            if (!p) return 0;
-            *list = p;
-            *capacity = next;
-        }
-        (*list)[*count] = (struct midi_message){tick, *count, 0, status, value};
-        ++*count;
-        if (status == 0x2f) return 1;
-    }
-    return 0; /* missing end of track */
-}
-
-int midi_read_messages(const char *path, struct midi_message **out, size_t *count) {
-    *out = NULL;
-    *count = 0;
-    FILE *f = fopen(path, "rb");
-    if (!f) return 0;
-    uint8_t *data = NULL;
-    struct midi_message *list = NULL;
-    size_t used = 0, capacity = 0;
-    int ok = 0;
-    if (fseek(f, 0, SEEK_END)) goto done;
-    long length = ftell(f);
-    if (length < 14 || fseek(f, 0, SEEK_SET)) goto done;
-    data = malloc(length);
-    if (!data || fread(data, 1, length, f) != (size_t)length) goto done;
-    uint32_t header = rd_u32be(data + 4);
-    unsigned format = rd_u16be(data + 8), tracks = rd_u16be(data + 10);
-    unsigned division = rd_u16be(data + 12);
-    if (memcmp(data, "MThd", 4) || header < 6 || header > (size_t)length - 8 ||
-        format > 1 || !tracks || (!format && tracks != 1) || !division) goto done;
-    double seconds_per_tick = 0.5 / division;
-    if (division & 0x8000) {
-        int fps = 256 - (division >> 8), subframes = division & 255;
-        if (!subframes || (fps != 24 && fps != 25 && fps != 29 && fps != 30)) goto done;
-        seconds_per_tick = 1.0 / ((fps == 29 ? 30000.0 / 1001 : fps) * subframes);
-    }
-    size_t pos = 8 + (size_t)header;
-    while (tracks) {
-        if ((size_t)length - pos < 8) goto done;
-        uint32_t size = rd_u32be(data + pos + 4);
-        if (size > (size_t)length - pos - 8) goto done;
-        if (!memcmp(data + pos, "MTrk", 4)) {
-            if (!read_messages(data + pos + 8, size, &list, &used, &capacity)) goto done;
-            --tracks;
-        }
-        pos += 8 + (size_t)size;
-    }
-    qsort(list, used, sizeof(*list), cmp_message);
-    uint64_t previous = 0;
-    double time = 0;
-    for (size_t i = 0; i < used; ++i) {
-        time += (list[i].tick - previous) * seconds_per_tick;
-        list[i].seconds = time;
-        previous = list[i].tick;
-        if (list[i].status == 0x51 && !(division & 0x8000))
-            seconds_per_tick = list[i].value * 1e-6 / division;
-    }
-    *out = list;
-    *count = used;
-    ok = 1;
-done:
-    if (!ok) free(list);
-    free(data);
-    fclose(f);
-    return ok;
-}
 
 static int cmp_tempo_pt(const void *pa, const void *pb) {
     const struct tempo_pt *a = (const struct tempo_pt *)pa;

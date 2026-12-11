@@ -16,16 +16,19 @@
 │ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR             │
 │ PERFORMANCE OF THIS SOFTWARE.                                                │
 ╚─────────────────────────────────────────────────────────────────────────────*/
-#include <cosmoaudio.h>
-#include <getopt.h>
-#include <signal.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include "../../midi.h"
+#include "dsp/audio/cosmoaudio/cosmoaudio.h"
+#include "dsp/midi/midisynth.h"
+#include "dsp/midi/smf.h"
+#include "libc/calls/struct/sigaction.h"
+#include "libc/errno.h"
+#include "libc/fmt/conv.h"
+#include "libc/mem/mem.h"
+#include "libc/runtime/runtime.h"
+#include "libc/stdio/stdio.h"
+#include "libc/str/str.h"
+#include "libc/sysv/consts/sig.h"
+#include "third_party/getopt/getopt.internal.h"
 #include "third_party/miniaudio/miniaudio.h"
-#define OPL_IMPLEMENTATION
-#include "../../vendor/opl.h"
 
 /**
  * @fileoverview audio file player
@@ -34,15 +37,15 @@
  * .mp3, .flac, .ogg, and Standard MIDI Files on the system speaker.
  */
 
-static volatile sig_atomic_t gotsig;
+volatile int gotsig;
 
 void onsig(int sig) {
   gotsig = sig;
 }
 
 void usage(FILE *f) {
-  fprintf(f, "usage: play [-hrv] [-s 44100] [-c 2] FILE...\n"
-             "formats: WAV, MP3, FLAC, Ogg Vorbis, MIDI (.mid/.midi)\n");
+  fprintf(f, "usage: %s [-hrv] [-s 44100] [-c 2] FILE...\n",
+          program_invocation_short_name);
 }
 
 static int write_frames(struct CosmoAudio *ca, const float *pcm, int n, int channels) {
@@ -66,23 +69,16 @@ static int is_midi(const char *path) {
   return midi;
 }
 
-enum { OPL_RATE = 49716 }; /* YMF262 clock / 288 */
-
-static int render_until(struct CosmoAudio *ca, ma_data_converter *converter,
-                        opl_t *opl, uint64_t frames, int channels) {
-  short input[256 * 2];
+static int render_until(struct CosmoAudio *ca, struct midi_synth *synth,
+                        uint64_t frames, int channels) {
   float output[512];
+  int max_frames = (int)(sizeof(output) / sizeof(*output)) / channels;
   while (frames && !gotsig) {
-    int n = frames > 256 ? 256 : (int)frames;
-    opl_render(opl, input, n, 1.0f);
-    for (int pos = 0; pos < n && !gotsig;) {
-      ma_uint64 in = n - pos, out = 512 / channels;
-      if (ma_data_converter_process_pcm_frames(converter, input + 2 * pos, &in,
-                                               output, &out) != MA_SUCCESS ||
-          (!in && !out) || !write_frames(ca, output, out, channels)) return 0;
-      pos += (int)in;
-    }
-    frames -= n;
+    int n = frames > (uint64_t)max_frames ? max_frames : (int)frames;
+    midi_synth_render(synth, output, n, channels);
+    if (!write_frames(ca, output, n, channels))
+      return 0;
+    frames -= (uint64_t)n;
   }
   return 1;
 }
@@ -94,68 +90,40 @@ static int play_midi(struct CosmoAudio *ca, const char *path, int rate, int chan
     fprintf(stderr, "%s: invalid or unsupported Standard MIDI File\n", path);
     return 0;
   }
-  ma_data_converter_config config = ma_data_converter_config_init(
-      ma_format_s16, ma_format_f32, 2, channels, OPL_RATE, rate);
-  ma_data_converter converter;
-  opl_t *opl = opl_create();
+  struct midi_synth *synth = midi_synth_create(rate);
   int ok = 0;
-  if (opl && ma_data_converter_init(&config, NULL, &converter) == MA_SUCCESS) {
+  if (synth) {
     uint64_t frame = 0;
-    unsigned volume[16], expression[16];
-    unsigned char pedal[16] = {0}, held[16][128] = {{0}};
-    for (int ch = 0; ch < 16; ++ch) {
-      opl_midi_changeprog(opl, ch, 0);
-      volume[ch] = expression[ch] = 127;
-    }
     ok = 1;
     for (size_t i = 0; i < count && ok && !gotsig; ++i) {
-      double target = events[i].seconds * OPL_RATE;
+      double target = events[i].seconds * (double)rate;
       if (target >= 0x1p64) { ok = 0; break; }
       uint64_t next = (uint64_t)(target + 0.5);
-      ok = render_until(ca, &converter, opl, next - frame, channels);
-      frame = next;
-      int ch = events[i].status & 15;
-      int a = events[i].value & 127, b = (events[i].value >> 8) & 127;
-      switch (events[i].status & 0xf0) {
-        case 0x80:
-        case 0x90:
-          if ((events[i].status & 0xf0) == 0x90 && b) {
-            held[ch][a] = 0;
-            opl_midi_noteon(opl, ch, a, b);
-          } else if (pedal[ch]) {
-            held[ch][a] = 1;
-          } else {
-            opl_midi_noteoff(opl, ch, a);
-          }
-          break;
-        case 0xc0: opl_midi_changeprog(opl, ch, a); break;
-        case 0xe0: opl_midi_pitchwheel(opl, ch, b * 2 + a / 64 - 128); break;
-        case 0xb0:
-          if (a == 7 || a == 11) {
-            if (a == 7) volume[ch] = b;
-            else expression[ch] = b;
-            opl_midi_controller(opl, ch, 11, volume[ch] * expression[ch] / 127);
-          } else if (a == 64) {
-            pedal[ch] = b >= 64;
-            if (!pedal[ch]) {
-              for (int note = 0; note < 128; ++note) {
-                if (held[ch][note]) opl_midi_noteoff(opl, ch, note);
-              }
-              memset(held[ch], 0, sizeof(held[ch]));
-            }
-          } else {
-            opl_midi_controller(opl, ch, a, b);
-          }
-          break;
+      if (next > frame) {
+        ok = render_until(ca, synth, next - frame, channels);
+        frame = next;
       }
+      if (events[i].status & 0x80) // tempo and end-of-track only mark time
+        midi_synth_message(synth, events[i].status, events[i].value);
     }
     if (ok && !gotsig) {
-      for (int ch = 0; ch < 16; ++ch) opl_midi_controller(opl, ch, 123, 0);
-      ok = render_until(ca, &converter, opl, OPL_RATE / 4, channels);
+      // let every release ring out: pedal up, then All Notes Off
+      for (int ch = 0; ch < 16; ++ch) {
+        midi_synth_message(synth, 0xb0u | (unsigned)ch, 64u);
+        midi_synth_message(synth, 0xb0u | (unsigned)ch, 123u);
+      }
+      while (ok && !gotsig && midi_synth_active(synth))
+        ok = render_until(ca, synth, (uint64_t)(rate / 100), channels);
     }
-    ma_data_converter_uninit(&converter, NULL);
+    midi_synth_destroy(synth);
+  } else {
+    if (rate < 8000 || rate > 384000)
+      fprintf(stderr, "%s: MIDI playback needs a sampling rate from 8000 to 384000\n", path);
+    else
+      fprintf(stderr, "%s: out of memory\n", path);
+    free(events);
+    return 0;
   }
-  if (opl) opl_destroy(opl);
   free(events);
   if (!ok) fprintf(stderr, "%s: MIDI playback failed\n", path);
   return ok;

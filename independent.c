@@ -1,7 +1,7 @@
 /*-*- mode:c;indent-tabs-mode:nil;c-basic-offset:2;tab-width:8;coding:utf-8 -*-│
 │ vi: set et ft=c ts=2 sts=2 sw=2 fenc=utf-8                               :vi │
 ╞══════════════════════════════════════════════════════════════════════════════╡
-│ Copyright 2026 shadoh420                                                     │
+│ Copyright 2026 Charles Devan                                                 │
 │                                                                              │
 │ Permission to use, copy, modify, and/or distribute this software for         │
 │ any purpose with or without fee is hereby granted, provided that the         │
@@ -250,18 +250,34 @@ static int compute_mag_stft(const float *x, size_t n_x, int T, int hop,
     }
     float norm = (float)(2.0 / wsum);
 
-#pragma omp parallel for schedule(static)
-    for (int t = 0; t < T; ++t) {
-        float buf[nfft], work[nfft * 2];
-        float *row = mag + (size_t)t * (size_t)nb;
-        fft_window(x, n_x, (long)t * hop - nfft / 2, win, nfft, buf);
-        rfft_power(fft, buf, work, row, nb);
-        for (int k = 0; k < nb; ++k)
-            row[k] = sqrtf(row[k]) * norm;
+    /* Scratch (96 KiB per thread at nfft 8192) lives on the heap: it would
+     * overflow a worker thread's stack, 80 KiB by default under Cosmopolitan. */
+    int oom = 0;
+#pragma omp parallel
+    {
+        float *buf = (float *)malloc((size_t)nfft * 3 * sizeof(float));
+        if (!buf) {
+#pragma omp atomic write
+            oom = 1;
+        }
+#pragma omp for schedule(static)
+        for (int t = 0; t < T; ++t) {
+            if (!buf) continue;
+            float *row = mag + (size_t)t * (size_t)nb;
+            fft_window(x, n_x, (long)t * hop - nfft / 2, win, nfft, buf);
+            rfft_power(fft, buf, buf + nfft, row, nb);
+            for (int k = 0; k < nb; ++k)
+                row[k] = sqrtf(row[k]) * norm;
+        }
+        free(buf);
     }
 
     free(win);
     rfft_destroy(fft);
+    if (oom) {
+        free(mag);
+        return 0;
+    }
     *mag_out = mag;
     return 1;
 }
@@ -282,8 +298,9 @@ struct hpss_ctx {
 };
 
 static void hpss(const struct hpss_ctx *c) {
-    int lt = c->lt > 15 ? 15 : c->lt;
-    int lf = c->lf > 15 ? 15 : c->lf;
+    /* Median radii in 0..15: windows of 1..31 fit the selection network. */
+    int lt = c->lt < 0 ? 0 : c->lt > 15 ? 15 : c->lt;
+    int lf = c->lf < 0 ? 0 : c->lf > 15 ? 15 : c->lf;
     float hmed[c->nb], pmed[c->nb];
     struct med_net tnet, fnet;
     tnet.n = 0;
