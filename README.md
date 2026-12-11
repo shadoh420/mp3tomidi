@@ -54,7 +54,36 @@ The CLI writes a Type-1 Standard MIDI File to `output.mid` and prints a single J
 | `--inspect INPUT.{mp3\|wav}` | Report source sample rate, channels, decoded frame count, and mono RMS (JSON). |
 | `--help` | Show CLI usage help. |
 
-Environment variable: `MP3TOMIDI_THREADS=<N>` overrides automatic CPU thread-pool sizing.
+Environment variables: `OMP_NUM_THREADS=<N>` (or `MP3TOMIDI_THREADS=<N>`) overrides OpenMP thread count.
+
+### Play a transcription
+
+This repository carries a MIDI-capable version of Cosmopolitan's `dsp/prog/play.c`.
+Build it with the standalone SDK and a read-only Cosmopolitan source checkout
+(the default location is `../cosmopolitan`). The source checkout supplies the
+same miniaudio and Ogg Vorbis decoders used by the original player.
+
+```sh
+make play COSMO_SRC=../cosmopolitan
+./o/play output.mid
+./o/play -v -s 48000 output.mid original.mp3
+```
+
+On Windows, the build produces `o/play.exe`. Run `.\o\play.exe output.mid`.
+The player recognizes Standard MIDI Files by their header, supports formats 0
+and 1, and follows tempo changes or SMPTE timing. It synthesizes program
+changes and channel 10 drums with an embedded 18-voice OPL3 FM bank. Playback
+needs no external SoundFont or MIDI device. Speaker output uses upstream
+CosmoAudio, which bundles its Windows audio backend. On Unix, CosmoAudio may
+use the host C compiler on first playback to build its audio backend.
+
+`make check-play COSMO_SRC=../cosmopolitan` runs the player against a
+headless PCM sink and checks MIDI timing, percussion and mixed-format playback
+with Python 3. The player source is adapted from Cosmopolitan revision
+`b6877fe3244aa7693ca2357a3e384266581461a0`. The embedded synthesizer is
+Mattias Gustavsson's `opl.h`, revision `bd058c1f228c2ccf9eb015f2bbf796e5c124a581`,
+with local fixes for concert pitch, stored pitch bend and live channel volume.
+Source and binary redistribution notices are in [vendor/opl.h](vendor/opl.h).
 
 ---
 
@@ -80,7 +109,8 @@ Environment variable: `MP3TOMIDI_THREADS=<N>` overrides automatic CPU thread-poo
 | `resample.c`, `.h` | Kaiser-windowed sinc resampler |
 | `enhance.c`, `.h` | Audio-driven `CC7`/`CC11`/`CC74` and velocity calibration |
 | `midi.c`, `.h` | Standard Type-1 MIDI reader & writer |
-| `nn.c`, `.h` | Cross-platform pthread worker pool (`nn_parallel_for`) and SIMD math helpers |
+| `fft.c`, `.h` | Single-precision radix-4 Stockham real FFT with FMA multiversioning |
+| `nn.c`, `.h` | Cross-platform SIMD and OpenMP math helpers |
 | `features.h` | Shared pitched/drum feature structures |
 | `vendor/dr_mp3.h` | Single-header MP3 decoder (David Reid / `mackron`, Public Domain / MIT-0) |
 | `build/download-cosmocc.sh` | SHA-256 verified `cosmocc` toolchain downloader (from `mozilla-ai/llamafile`) |

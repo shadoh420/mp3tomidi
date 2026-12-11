@@ -16,7 +16,7 @@
 │ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR             │
 │ PERFORMANCE OF THIS SOFTWARE.                                                │
 ╚─────────────────────────────────────────────────────────────────────────────*/
-/* Cross-platform SIMD + pthread tensor math primitives for mp3tomidi.
+/* Cross-platform SIMD + OpenMP tensor math primitives for mp3tomidi.
  * Channels-last layout: (N, C) or (T, P, C) with C contiguous. */
 #ifndef MP3TOMIDI_NN_H
 #define MP3TOMIDI_NN_H
@@ -25,14 +25,7 @@
 
 typedef void (*nn_work_fn)(int start, int end, void *ctx);
 
-/* Initialize thread pool (num_threads <= 0 auto-detects physical core count). */
-void nn_init(int num_threads);
-void nn_shutdown(void);
-int nn_num_threads(void);
 int nn_has_avx2_fma(void);
-
-/* Run fn(start, end, ctx) partitioned across [0, n_items) on the thread pool. */
-void nn_parallel_for(int n_items, int grain, nn_work_fn fn, void *ctx);
 
 /* C[M, N] = (add_to_c ? C : 0) + (bias ? bias[n] : 0) + A[M, K] @ B[N, K]^T. */
 void nn_sgemm_nt(int M, int N, int K,

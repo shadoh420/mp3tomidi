@@ -9,10 +9,11 @@ COSMOCC_DEP := $(if $(findstring $(COSMOCC_DIR),$(COSMOCC)),$(COSMOCC_DIR),)
 
 PREFIX ?= /usr/local
 # Always build at -O2 (not -O3) to preserve bit-exact floating-point output across platforms.
-CFLAGS ?= -O2 -std=c11 -Wall -Wextra -pthread
+CFLAGS ?= -O2 -std=c11 -Wall -Wextra -fopenmp -pthread
 
 SRCS = \
 	main.c \
+	fft.c \
 	resample.c \
 	nn.c \
 	retune.c \
@@ -24,6 +25,7 @@ SRCS = \
 HDRS = \
 	enhance.h \
 	features.h \
+	fft.h \
 	independent.h \
 	midi.h \
 	nn.h \
@@ -38,6 +40,41 @@ TARGET = o/mp3tomidi
 .PHONY: all cosmocc check install clean distclean
 
 all: $(TARGET)
+
+# The standalone SDK ships CosmoAudio. Reuse the same decoder sources as
+# Cosmopolitan's play command, with all objects built in this checkout.
+COSMO_SRC ?= ../cosmopolitan
+PLAY_DECODERS = o/play-miniaudio.o o/play-vorbis.o
+PLAY_DEFS = -DMA_NO_ENGINE -DMA_NO_NODE_GRAPH -DMA_NO_RESOURCE_MANAGER -DMA_NO_ENCODING -DMA_NO_GENERATION
+# Windows-hosted cosmocc 3.9.2/4.0.2 GCC cc1 can intermittently hit
+# upstream Cosmopolitan issue #1522 on large TUs under heavy parallel load;
+# override PLAY_DECODER_OPT (e.g. "-O2 -mclang") if needed.
+PLAY_DECODER_OPT ?= -O2
+PYTHON ?= $(if $(filter Windows_NT,$(OS)),python,python3)
+.PHONY: play
+play: o/play$(if $(filter Windows_NT,$(OS)),.exe)
+
+o/play-miniaudio.o: $(COSMO_SRC)/third_party/miniaudio/miniaudio.c $(COSMO_SRC)/third_party/miniaudio/miniaudio.h $(COSMO_SRC)/third_party/stb/stb_vorbis.h Makefile | $(COSMOCC_DEP)
+	@mkdir -p o
+	$(COSMOCC) $(PLAY_DECODER_OPT) $(PLAY_DEFS) -iquote $(COSMO_SRC) -c $< -o $@
+
+o/play-vorbis.o: $(COSMO_SRC)/third_party/stb/stb_vorbis.c | $(COSMOCC_DEP)
+	@mkdir -p o
+	$(COSMOCC) -O2 -c $< -o $@
+
+o/play.o: dsp/prog/play.c midi.h vendor/opl.h $(COSMO_SRC)/third_party/miniaudio/miniaudio.h Makefile | $(COSMOCC_DEP)
+	@mkdir -p o
+	$(COSMOCC) -O2 $(PLAY_DEFS) -DMA_NO_DEVICE_IO -DMA_NO_RUNTIME_LINKING -iquote $(COSMO_SRC) -c $< -o $@
+
+o/play o/play.exe: o/play.o o/midi.o $(PLAY_DECODERS)
+	$(COSMOCC) $(CFLAGS) -o $@ $^
+
+.PHONY: check-play
+check-play: o/check-play$(if $(filter Windows_NT,$(OS)),.exe)
+	$(PYTHON) tests/check_play.py $<
+
+o/check-play o/check-play.exe: tests/play_sink.c o/play.o o/midi.o $(PLAY_DECODERS)
+	$(COSMOCC) $(CFLAGS) -o $@ $^
 
 $(COSMOCC_DIR):
 	sh build/download-cosmocc.sh $(COSMOCC_DIR) $(COSMOCC_VERSION) $(COSMOCC_SHA256SUM)
