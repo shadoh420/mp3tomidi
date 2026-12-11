@@ -54,7 +54,7 @@ The CLI writes a Type-1 Standard MIDI File to `output.mid` and prints a single J
 | `--inspect INPUT.{mp3\|wav}` | Report source sample rate, channels, decoded frame count, and mono RMS (JSON). |
 | `--help` | Show CLI usage help. |
 
-Environment variables: `OMP_NUM_THREADS=<N>` (or `MP3TOMIDI_THREADS=<N>`) overrides OpenMP thread count.
+Environment variable: `OMP_NUM_THREADS=<N>` overrides OpenMP thread count (e.g. `OMP_NUM_THREADS=1 ./o/mp3tomidi input.mp3 -o output.mid`).
 
 ### Play a transcription
 

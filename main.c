@@ -26,7 +26,6 @@
 #include "tempo.h"
 #include <limits.h>
 #include <math.h>
-#include <omp.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -589,10 +588,6 @@ static void usage(FILE *out) {
 }
 
 int main(int argc, char **argv) {
-    if (!getenv("OMP_NUM_THREADS")) {
-        const char *env = getenv("MP3TOMIDI_THREADS");
-        if (env && atoi(env) > 0) omp_set_num_threads(atoi(env));
-    }
     if (argc == 2 && strcmp(argv[1], "--help") == 0) { usage(stdout); return 0; }
     if (argc == 3 && strcmp(argv[1], "--tempo-test") == 0) {
         return run_tempo_test(argv[2]);
